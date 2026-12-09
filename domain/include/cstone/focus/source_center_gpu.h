@@ -89,6 +89,14 @@ extern void upsweepCentersGpu(execution::Gpu exec,
                               const TreeNodeIndex* childOffsets,
                               SourceCenterType<T>* centers);
 
+//! @brief center of mass upsweep for a list of internal nodes whose children are already set
+template<class T>
+extern void upsweepCenterNodesGpu(execution::Gpu exec,
+                                  const TreeNodeIndex* nodes,
+                                  TreeNodeIndex numNodes,
+                                  const TreeNodeIndex* childOffsets,
+                                  SourceCenterType<T>* centers);
+
 //! @brief compute geometric node center and sizes based on node SFC keys
 template<class KeyType, class T>
 extern void computeGeoCentersGpu(execution::Gpu exec,

@@ -15,6 +15,7 @@
 
 #pragma once
 
+#include "cstone/execution.hpp"
 #include "ryoanji/nbody/types.h"
 #include "kernel.hpp"
 
@@ -39,5 +40,10 @@ extern void computeLeafMultipoles(const Tc* x, const Tc* y, const Tc* z, const T
 template<class T, class MType>
 extern void upsweepMultipoles(TreeNodeIndex firstCell, TreeNodeIndex lastCell, const TreeNodeIndex* childOffsets,
                               const Vec4<T>* centers, MType* multipoles);
+
+//! @brief multipole upsweep for a list of internal nodes whose children are already set
+template<class T, class MType>
+extern void upsweepMultipoleNodes(cstone::execution::Gpu exec, const TreeNodeIndex* nodes, TreeNodeIndex numNodes,
+                                  const TreeNodeIndex* childOffsets, const Vec4<T>* centers, MType* multipoles);
 
 } // namespace ryoanji

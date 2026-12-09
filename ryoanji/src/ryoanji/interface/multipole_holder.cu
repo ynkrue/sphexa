@@ -61,11 +61,17 @@ public:
             }
         };
 
+        auto upsweepNodesGpu = [](auto nodes, auto childOffsets, auto M, auto centers)
+        {
+            upsweepMultipoleNodes(cstone::execution::gpuDefaultStream, nodes.data(), TreeNodeIndex(nodes.size()),
+                                  childOffsets, centers, M);
+        };
+
         //! first upsweep with local data, start at lowest possible level - 1, lowest level can only be leaves
         upsweepGpu(octree_.levelRangeSpan(), octree_.childOffsets, multipoles_.data(), centers_);
 
         std::span d_multipoleSpan{rawPtr(multipoles_), size_t(octree_.numNodes)};
-        focusTree.globalExchange(gOctree, d_multipoleSpan, std::span<MType>{}, traversalStack_, upsweepGpu,
+        focusTree.globalExchange(gOctree, d_multipoleSpan, std::span<MType>{}, traversalStack_, upsweepNodesGpu,
                                  globalCenters.data());
 
         focusTree.peerExchange(d_multipoleSpan, static_cast<int>(cstone::P2pTags::focusPeerCenters) + 1,
