@@ -398,15 +398,15 @@ void upsweep(std::span<const TreeNodeIndex> levelOffset,
 //! @brief upsweep for a list of internal nodes whose children are already set
 template<class T, class CombinationFunction>
 void upsweepNodes(std::span<const TreeNodeIndex> nodes,
-             const TreeNodeIndex* childOffsets,
-             T* quantities,
-             CombinationFunction&& combinationFunction)
+                  const TreeNodeIndex* childOffsets,
+                  T* quantities,
+                  CombinationFunction&& combinationFunction)
 {
 #pragma omp parallel for schedule(static)
     for (std::size_t i = 0; i < nodes.size(); ++i)
     {
         TreeNodeIndex node = nodes[i];
-        quantities[node] = CombinationFunction(node, childOffsets[node], quantities);
+        quantities[node]   = combinationFunction(node, childOffsets[node], quantities);
     }
 }
 

@@ -235,10 +235,10 @@ void upsweepCenterNodesGpu(execution::Gpu exec,
                                                                                     centers);
 }
 
-template void
-upsweepCenterNodesGpu(execution::Gpu, const TreeNodeIndex*, TreeNodeIndex, const TreeNodeIndex*, SourceCenterType<float>*);
-template void
-upsweepCenterNodesGpu(execution::Gpu, const TreeNodeIndex*, TreeNodeIndex, const TreeNodeIndex*, SourceCenterType<double>*);
+template void upsweepCenterNodesGpu(execution::Gpu, const TreeNodeIndex*, TreeNodeIndex, const TreeNodeIndex*,
+                                    SourceCenterType<float>*);
+template void upsweepCenterNodesGpu(execution::Gpu, const TreeNodeIndex*, TreeNodeIndex, const TreeNodeIndex*,
+                                    SourceCenterType<double>*);
 
 template<class KeyType, class T>
 __global__ void computeGeoCentersKernel(const KeyType* prefixes,

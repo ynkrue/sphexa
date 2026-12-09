@@ -8,16 +8,15 @@
  */
 
 /*! @file
- * @brief Distributed upsweep with k-ary butterfly communicaiton scheme
+ * @brief Point-to-point global exchange with a k-ary butterfly relay
  *
  * @author Yannik Rüfenacht <yannik.rue@gmail.com>
- * 
- * ... some docs ...
  */
 
 #pragma once
 
 #include <algorithm>
+#include <cassert>
 #include <span>
 #include <type_traits>
 #include <vector>
@@ -25,6 +24,7 @@
 
 #include "cstone/cuda/cuda_utils.hpp"
 #include "cstone/domain/domaindecomp.hpp"
+#include "cstone/primitives/mpi_cuda.cuh"
 #include "cstone/primitives/mpi_wrappers.hpp"
 #include "cstone/primitives/primitives_acc.hpp"
 #include "cstone/sfc/common.hpp"
@@ -33,9 +33,9 @@
 namespace cstone
 {
 
-/*! @brief sweep lists, the node indices on exec's memory, the offset on the host
+/*! @brief sweep lists, the node indices on exec's memory, the offsets on the host
  *
- * The send and recv offsets map each message to its continues set of nodes.
+ * The send and recv offsets map each message to its contiguous set of nodes.
  * The round offsets are indexed by round and point to its messages,
  * or to its nodes for the compute list.
  */
@@ -51,7 +51,7 @@ struct SweepLists
     AccVector<TreeNodeIndex>   sendIdx, recvIdx, computeIdx;
 };
 
-//! @brief adds one compute-only round for all node levels in node span
+//! @brief adds one compute-only round per node level in node span
 template<class Exec, class KeyType>
 void addRounds(OctreeView<const KeyType> tree, std::span<const TreeNodeIndex> nodes, SweepLists<Exec>& lists,
                std::vector<TreeNodeIndex>& computeIdx)
@@ -73,11 +73,9 @@ void addRounds(OctreeView<const KeyType> tree, std::span<const TreeNodeIndex> no
 
 /*! @brief Build a round based k-ary butterfly relay from the global nodes requested by this rank.
  *
- * @param[in] tree        fully linked global octree
- * @param[in] assignment  SFC assignment boundaries for all ranks
- * @param[in] targets     global node indices requested by this rank
- * @param[in] comm        MPI communicator
- * @return                sweep lists for sending, receiving, and computing octree nodes
+ * @param[in]  tree     fully linked global octree, on the host
+ * @param[in]  targets  global node indices requested by this rank
+ * @param[out] lists    sweep lists, reuses the capacity of the previous lists
  *
  * Each round groups up to eight ranks, or a larger prime factor of the rank count.
  * Walk the sweep rounds backwards. In a previous round either a peer owns the node
@@ -85,8 +83,8 @@ void addRounds(OctreeView<const KeyType> tree, std::span<const TreeNodeIndex> no
  * become sends in the sweep.
  */
 template<class Exec, class KeyType>
-SweepLists<Exec> createSweepLists(Exec, OctreeView<const KeyType> tree, const SfcAssignment<KeyType>& assignment,
-                                  std::span<const TreeNodeIndex> targets, MPI_Comm comm)
+void createSweepLists(Exec, OctreeView<const KeyType> tree, const SfcAssignment<KeyType>& assignment,
+                      std::span<const TreeNodeIndex> targets, SweepLists<Exec>& lists, MPI_Comm comm)
 {
     int rank, numRanks;
     MPI_Comm_rank(comm, &rank);
@@ -139,12 +137,12 @@ SweepLists<Exec> createSweepLists(Exec, OctreeView<const KeyType> tree, const Sf
             if (node == fromNeeded) { ++i; }
             if (node == fromChildren) { ++j; }
             TreeNodeIndex firstChild = tree.childOffsets[node];
-            auto [keyStart, keyEnd] = decodePlaceholderBit2K(tree.prefixes[node]);
+            auto [keyStart, keyEnd]  = decodePlaceholderBit2K(tree.prefixes[node]);
             assert(assignment[firstRank] <= keyStart);
             assert(keyEnd <= assignment[firstRank + span]);
             if (span > 1)
             {
-                int peerPos             = 0;
+                int peerPos = 0;
                 while (peerPos + 1 < numSubspans && assignment[firstRank + (peerPos + 1) * stride] <= keyStart)
                 {
                     ++peerPos;
@@ -200,8 +198,9 @@ SweepLists<Exec> createSweepLists(Exec, OctreeView<const KeyType> tree, const Sf
     }
 
     // build the lists for the sweep
-    SweepLists<Exec>           lists;
     std::vector<TreeNodeIndex> sendIdx, recvIdx, computeIdx;
+    lists.sendPeers.clear();
+    lists.recvPeers.clear();
     lists.sendOffsets = lists.recvOffsets = {0};
     lists.sendRoundOffsets = lists.recvRoundOffsets = lists.computeRoundOffsets = {0};
     for (auto it = rounds.rbegin(); it != rounds.rend(); ++it)
@@ -227,18 +226,12 @@ SweepLists<Exec> createSweepLists(Exec, OctreeView<const KeyType> tree, const Sf
     lists.sendIdx    = std::move(sendIdx);
     lists.recvIdx    = std::move(recvIdx);
     lists.computeIdx = std::move(computeIdx);
-    return lists;
 }
 
 /*! @brief exchange and compute the global nodes of this rank round by round
  *
- * @param[in]    exec           execution policy
- * @param[in]    lists          send, receive, and compute lists
- * @param[inout] globQ          values of all global nodes, own leaves already set
- * @param[in]    sendBuf        send buffers
- * @param[in]    recvBuf        receive buffers
- * @param[in]    upsweepNodes   computes nodes from their children
- * @param[in]    comm           MPI communicator
+ * @param[inout] globQ         values of all global nodes, own leaves already set
+ * @param[in]    upsweepNodes  computes nodes from their children
  *
  * Each round sends its messages, receives its messages and computes its nodes.
  * The local rounds only compute.
@@ -247,14 +240,16 @@ template<class Exec, class Q, class UpsweepNodes>
 void globalSweep(Exec exec, const SweepLists<Exec>& lists, std::span<Q> globQ, std::span<Q> sendBuf,
                  std::span<Q> recvBuf, UpsweepNodes&& upsweepNodes, MPI_Comm comm)
 {
+    static_assert(!execution::HaveGpu<Exec>{} || useGpuDirect,
+                  "The global sweep needs GPU-aware MPI, a host staging fallback is not implemented yet");
     assert(sendBuf.size() >= lists.sendIdx.size());
     assert(recvBuf.size() >= lists.recvIdx.size());
+    constexpr int mpiTag = static_cast<int>(P2pTags::globalExchange);
 
     std::span<const TreeNodeIndex> sendIdx(rawPtr(lists.sendIdx), lists.sendIdx.size());
     std::span<const TreeNodeIndex> recvIdx(rawPtr(lists.recvIdx), lists.recvIdx.size());
     std::span<const TreeNodeIndex> computeIdx(rawPtr(lists.computeIdx), lists.computeIdx.size());
     int                            numRounds = int(lists.sendRoundOffsets.size()) - 1;
-    constexpr int mpiTag = static_cast<int>(P2pTags::globalExchange);
 
     // post all receives first
     std::vector<MPI_Request> recvRequests, sendRequests;

@@ -68,8 +68,6 @@ public:
         , treelets_(numRanks_)
         , macsAcc_(1, 1)
         , centersAcc_(1)
-        , globNumNodes_(numRanks)
-        , globDispl_(numRanks + 1)
         , globAssignment_(numRanks)
     {
         octreeAcc_.resize(1);
@@ -133,7 +131,8 @@ public:
         }
 
         translateAssignment<KeyType>(assignment, leaves_, assignment_);
-        auto extPeers = focusPeersAcc<KeyType>(exec_, globDispl_, assignment_, myRank_, globalLeaves, leaves_);
+        auto extPeers = focusPeersAcc<KeyType>(exec_, globAssignment_.treeOffsetsConst(), assignment_, myRank_,
+                                               globalLeaves, leaves_);
         auto intPeers = exchangePeers(extPeers, comm_);
         peerFlagsToList(extPeers, exteriorPeers_, PeerMask::focus);
         peerFlagsToList(intPeers, interiorPeers_, PeerMask::focus);
@@ -155,8 +154,6 @@ public:
 
         translateAssignment<KeyType>(assignment, leaves_, assignment_);
         extractPeerRanges(exteriorPeers_, myRank_, assignment_, peerRanges_);
-        std::copy_n(assignment.numNodesPerRankConst().begin(), numRanks_, globNumNodes_.begin());
-        std::copy_n(assignment.treeOffsetsConst().begin(), numRanks_ + 1, globDispl_.begin());
         copy(exec_, treeletIdx_, treeletIdxAcc_);
         globAssignment_  = assignment;
         sweepListsValid_ = false;
@@ -268,7 +265,8 @@ public:
                         std::span<T> globalQuantities,
                         std::span<TreeNodeIndex> gmap) const
     {
-        auto gLeavesFoc = gLeaves.subspan(globDispl_[myRank_], globNumNodes_[myRank_] + 1);
+        TreeNodeIndex numLocal = globAssignment_.numNodesPerRankConst()[myRank_];
+        auto gLeavesFoc        = gLeaves.subspan(globAssignment_.treeOffsetsConst()[myRank_], numLocal + 1);
 
         if constexpr (execution::HaveGpu<Exec>{})
         {
@@ -281,7 +279,7 @@ public:
             const TreeNodeIndex* levelRange = rawPtr(octreeAcc_.levelRange);
 
 #pragma omp parallel for schedule(static)
-            for (TreeNodeIndex i = 0; i < globNumNodes_[myRank_]; ++i)
+            for (TreeNodeIndex i = 0; i < numLocal; ++i)
             {
                 gmap[i] = locateNode(gLeavesFoc[i], gLeavesFoc[i + 1], nodeKeys, levelRange);
             }
@@ -351,7 +349,6 @@ public:
 
         reallocate(gOctree.numNodes, allocGrowthRate_, globalCentersAcc_);
         reallocate(octree.numNodes, allocGrowthRate_, centersAcc_);
-        if (!sweepListsValid_) { updateGlobalExchange(gOctree); }
 
         auto upsweepCenters = [this](auto levelRange, auto childOffsets, auto centers)
         {
@@ -623,24 +620,25 @@ public:
                         UArgs&&... upsweepArgs) const
     {
         assert(gOctree.leaves != nullptr);
-        assert(sweepListsValid_);
-        std::size_t numLocal  = globNumNodes_[myRank_];
+        if (!sweepListsValid_) { updateGlobalExchange(gOctree); }
+        std::size_t numLocal  = globAssignment_.numNodesPerRankConst()[myRank_];
         std::size_t numLetIdx = octreeAcc_.numLeafNodes;
         auto s                = scratch.size();
         auto [gLeafQLoc, globQ, gmap, letIdx, letToGlob, sendBuf, recvBuf] =
             util::packAllocBuffer(scratch, util::TypeList<Q, Q, TreeNodeIndex, TreeNodeIndex, TreeNodeIndex, Q, Q>{},
                                   {numLocal, size_t(gOctree.numNodes), numLocal, numLetIdx, numLetIdx,
-                                   sweepLists_.sendIdx.size(), sweepLists_.recvIdx.size()}, 128);
+                                   sweepLists_.sendIdx.size(), sweepLists_.recvIdx.size()},
+                                  128);
         populateGlobal<Q>(gOctree.leafSpan(), quantities, gLeafQLoc, gmap);
 
-        auto globQuse = globQOut.data() ? globQOut : globQ;
-        auto ownLeaves = gOctree.leafToInternalSpan().subspan(globDispl_[myRank_], numLocal);
+        auto globQuse  = globQOut.data() ? globQOut : globQ;
+        auto ownLeaves = gOctree.leafToInternalSpan().subspan(globAssignment_.treeOffsetsConst()[myRank_], numLocal);
         scatter(exec_, ownLeaves, gLeafQLoc.data(), globQuse.data());
 
         //! relay the global nodes this rank needs and compute their parents round by round
-        auto upsweepNodes = [&](std::span<const TreeNodeIndex> nodes, Q* q)
+        auto upsweepNodeList = [&](std::span<const TreeNodeIndex> nodes, Q* q)
         { upsweepFunction(nodes, gOctree.childOffsets, q, upsweepArgs...); };
-        globalSweep(exec_, sweepLists_, globQuse, sendBuf, recvBuf, upsweepNodes, comm_);
+        globalSweep(exec_, sweepLists_, globQuse, sendBuf, recvBuf, upsweepNodeList, comm_);
 
         //! from the global tree, extract the part that the executing rank was missing
         extractGlobal<Q>(gOctree.prefixes, gOctree.d_levelRange, globQuse, quantities, letIdx.data(), letToGlob.data());
@@ -687,7 +685,7 @@ public:
 
 private:
     //! @brief build the global exchange lists for the current LET and global tree
-    void updateGlobalExchange(OctreeView<const KeyType> gOctree)
+    void updateGlobalExchange(OctreeView<const KeyType> gOctree) const
     {
         std::vector<KeyType> gPrefixes;
         std::vector<TreeNodeIndex> gChildOffsets;
@@ -708,9 +706,10 @@ private:
         for (std::size_t i = 0; i < idxFromGlob.size(); ++i)
         {
             TreeNodeIndex leaf = idxFromGlob[i];
-            targets[i] = locateNode(leaves_[leaf], leaves_[leaf + 1], gOctreeHost.prefixes, gOctreeHost.levelRange);
+            targets[i]         = locateNode(leaves_[leaf], leaves_[leaf + 1], gOctreeHost.prefixes,
+                                            gOctreeHost.levelRange);
         }
-        sweepLists_      = createSweepLists(exec_, gOctreeHost, globAssignment_, targets, comm_);
+        createSweepLists(exec_, gOctreeHost, globAssignment_, targets, sweepLists_, comm_);
         sweepListsValid_ = true;
     }
 
@@ -807,12 +806,11 @@ private:
     AccVector<SourceCenterType<RealType>> globalCentersAcc_;
     //! @brief the assignment of peer ranks to tree_.treeLeaves()
     std::vector<TreeIndexPair> assignment_, peerRanges_;
-    //! @brief global assignment, with its leaf counts and offsets per rank
-    std::vector<TreeNodeIndex> globNumNodes_, globDispl_;
+    //! @brief assignment of the global tree leaves to ranks
     SfcAssignment<KeyType> globAssignment_;
-    //! @brief send, recv and compute lists of the global exchange for the current global tree
-    SweepLists<Exec> sweepLists_;
-    bool sweepListsValid_{false};
+    //! @brief send, recv and compute lists of the global exchange, built on first use after updateTree
+    mutable SweepLists<Exec> sweepLists_;
+    mutable bool sweepListsValid_{false};
 
     //! @brief the status of the macs_ and counts_ rebalance criteria
     int rebalanceStatus_{valid};

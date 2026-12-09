@@ -106,8 +106,8 @@ static void generalExchangeRandomGaussian(int thisRank, int numRanks, const Box<
     std::vector<int> scratch;
     focusTree.template peerExchange<unsigned>(testCounts, static_cast<int>(P2pTags::focusPeerCounts) + 2, scratch);
 
-    auto upsweepFunction = [](auto levelRange, auto childOffsets, auto M)
-    { upsweep(levelRange, childOffsets, M, NodeCount<unsigned>{}); };
+    auto upsweepFunction = [](auto nodes, auto childOffsets, auto M)
+    { upsweepNodes(nodes, childOffsets, M, NodeCount<unsigned>{}); };
     focusTree.globalExchange(domainTree, std::span(testCounts), std::span<unsigned>{}, scratch, upsweepFunction);
 
     upsweep(octree.levelRangeSpan(), octree.childOffsets, testCounts.data(), NodeCount<unsigned>{});
