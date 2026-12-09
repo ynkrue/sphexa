@@ -23,6 +23,7 @@
 #include "cstone/cuda/device_vector.h"
 #include "cstone/domain/layout.hpp"
 #include "cstone/focus/exchange_focus.hpp"
+#include "cstone/focus/exchange_global.hpp"
 #include "cstone/focus/octree_focus.hpp"
 #include "cstone/focus/peer_flags.hpp"
 #include "cstone/focus/source_center.hpp"
@@ -69,6 +70,7 @@ public:
         , centersAcc_(1)
         , globNumNodes_(numRanks)
         , globDispl_(numRanks + 1)
+        , globAssignment_(numRanks)
     {
         octreeAcc_.resize(1);
         leaves_        = std::vector<KeyType>{0, nodeRange<KeyType>(0)};
@@ -156,6 +158,8 @@ public:
         std::copy_n(assignment.numNodesPerRankConst().begin(), numRanks_, globNumNodes_.begin());
         std::copy_n(assignment.treeOffsetsConst().begin(), numRanks_ + 1, globDispl_.begin());
         copy(exec_, treeletIdx_, treeletIdxAcc_);
+        globAssignment_  = assignment;
+        sweepListsValid_ = false;
 
         /*! Store box for use in all property updates (counts, centers, MACs, etc) until updateTree() is called again.
          *  We store it here in order to disallow calling updateMacs with a changed bounding box, because changing
@@ -355,6 +359,7 @@ public:
 
         reallocate(gOctree.numNodes, allocGrowthRate_, globalCentersAcc_);
         reallocate(octree.numNodes, allocGrowthRate_, centersAcc_);
+        if (!sweepListsValid_) { updateGlobalExchange(gOctree); }
 
         auto upsweepCenters = [this](auto levelRange, auto childOffsets, auto centers)
         {
@@ -680,6 +685,34 @@ public:
     std::span<const uint8_t> flags() const { return {rawPtr(macsAcc_), macsAcc_.size()}; }
 
 private:
+    //! @brief build the global exchange lists for the current LET and global tree
+    void updateGlobalExchange(OctreeView<const KeyType> gOctree)
+    {
+        std::vector<KeyType> gPrefixes;
+        std::vector<TreeNodeIndex> gChildOffsets;
+        OctreeView<const KeyType> gOctreeHost = gOctree;
+        if constexpr (execution::HaveGpu<Exec>{})
+        {
+            gPrefixes.resize(gOctree.numNodes);
+            gChildOffsets.resize(gOctree.numNodes);
+            memcpyD2HAsync(exec_, gOctree.prefixes, gOctree.numNodes, gPrefixes.data());
+            memcpyD2HAsync(exec_, gOctree.childOffsets, gOctree.numNodes, gChildOffsets.data());
+            syncGpu(exec_);
+            gOctreeHost.prefixes     = gPrefixes.data();
+            gOctreeHost.childOffsets = gChildOffsets.data();
+        }
+
+        auto idxFromGlob = enumerateRanges(invertRanges(0, peerRanges_, octreeAcc_.numLeafNodes));
+        std::vector<TreeNodeIndex> targets(idxFromGlob.size());
+        for (std::size_t i = 0; i < idxFromGlob.size(); ++i)
+        {
+            TreeNodeIndex leaf = idxFromGlob[i];
+            targets[i] = locateNode(leaves_[leaf], leaves_[leaf + 1], gOctreeHost.prefixes, gOctreeHost.levelRange);
+        }
+        sweepLists_      = createSweepLists(exec_, gOctreeHost, globAssignment_, targets, comm_);
+        sweepListsValid_ = true;
+    }
+
     //! @brief compute geometrical center and size of each tree cell in terms of x,y,z coordinates
     void updateGeoCenters()
     {
@@ -773,8 +806,12 @@ private:
     AccVector<SourceCenterType<RealType>> globalCentersAcc_;
     //! @brief the assignment of peer ranks to tree_.treeLeaves()
     std::vector<TreeIndexPair> assignment_, peerRanges_;
-    //! @brief number of global nodes per rank and scan for allgatherv
+    //! @brief global assignment, with its leaf counts and offsets per rank
     std::vector<TreeNodeIndex> globNumNodes_, globDispl_;
+    SfcAssignment<KeyType> globAssignment_;
+    //! @brief send, recv and compute lists of the global exchange for the current global tree
+    SweepLists<Exec> sweepLists_;
+    bool sweepListsValid_{false};
 
     //! @brief the status of the macs_ and counts_ rebalance criteria
     int rebalanceStatus_{valid};
