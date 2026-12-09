@@ -91,6 +91,7 @@ SweepLists<Exec> createSweepLists(Exec, OctreeView<const KeyType> tree, const Sf
     int rank, numRanks;
     MPI_Comm_rank(comm, &rank);
     MPI_Comm_size(comm, &numRanks);
+    constexpr int mpiTag = static_cast<int>(P2pTags::globalExchange) + 1;
 
     struct Round
     {
@@ -176,7 +177,7 @@ SweepLists<Exec> createSweepLists(Exec, OctreeView<const KeyType> tree, const Sf
         {
             if (peerPos == myPos) { continue; }
             int peer = rank + (peerPos - myPos) * stride;
-            mpiSendAsync(round.recv[peerPos].data(), round.recv[peerPos].size(), peer, 0, mpiRequests, comm);
+            mpiSendAsync(round.recv[peerPos].data(), round.recv[peerPos].size(), peer, mpiTag, mpiRequests, comm);
         }
         // Merge each received request into the sorted next needed nodes
         for (int peerPos = 0; peerPos < numSubspans; ++peerPos)
@@ -184,12 +185,12 @@ SweepLists<Exec> createSweepLists(Exec, OctreeView<const KeyType> tree, const Sf
             if (peerPos == myPos) { continue; }
             int        peer = rank + (peerPos - myPos) * stride;
             MPI_Status status;
-            MPI_Probe(peer, 0, comm, &status);
+            MPI_Probe(peer, mpiTag, comm, &status);
             int count;
             mpiGetCount<TreeNodeIndex>(&status, &count);
             auto& request = round.send[peerPos];
             request.resize(count);
-            mpiRecvSync(request.data(), count, peer, 0, MPI_STATUS_IGNORE, comm);
+            mpiRecvSync(request.data(), count, peer, mpiTag, MPI_STATUS_IGNORE, comm);
             nextNeeded.insert(nextNeeded.end(), request.begin(), request.end());
             std::inplace_merge(nextNeeded.begin(), nextNeeded.end() - count, nextNeeded.end());
         }
@@ -237,7 +238,6 @@ SweepLists<Exec> createSweepLists(Exec, OctreeView<const KeyType> tree, const Sf
  * @param[in]    sendBuf        send buffers
  * @param[in]    recvBuf        receive buffers
  * @param[in]    upsweepNodes   computes nodes from their children
- * @param[in]    tag            MPI message tag
  * @param[in]    comm           MPI communicator
  *
  * Each round sends its messages, receives its messages and computes its nodes.
@@ -245,7 +245,7 @@ SweepLists<Exec> createSweepLists(Exec, OctreeView<const KeyType> tree, const Sf
  */
 template<class Exec, class Q, class UpsweepNodes>
 void globalSweep(Exec exec, const SweepLists<Exec>& lists, std::span<Q> globQ, std::span<Q> sendBuf,
-                 std::span<Q> recvBuf, UpsweepNodes&& upsweepNodes, int tag, MPI_Comm comm)
+                 std::span<Q> recvBuf, UpsweepNodes&& upsweepNodes, MPI_Comm comm)
 {
     assert(sendBuf.size() >= lists.sendIdx.size());
     assert(recvBuf.size() >= lists.recvIdx.size());
@@ -254,13 +254,14 @@ void globalSweep(Exec exec, const SweepLists<Exec>& lists, std::span<Q> globQ, s
     std::span<const TreeNodeIndex> recvIdx(rawPtr(lists.recvIdx), lists.recvIdx.size());
     std::span<const TreeNodeIndex> computeIdx(rawPtr(lists.computeIdx), lists.computeIdx.size());
     int                            numRounds = int(lists.sendRoundOffsets.size()) - 1;
+    constexpr int mpiTag = static_cast<int>(P2pTags::globalExchange);
 
     // post all receives first
     std::vector<MPI_Request> recvRequests, sendRequests;
     for (std::size_t m = 0; m < lists.recvPeers.size(); ++m)
     {
         mpiRecvAsync(recvBuf.data() + lists.recvOffsets[m], lists.recvOffsets[m + 1] - lists.recvOffsets[m],
-                     lists.recvPeers[m], tag, recvRequests, comm);
+                     lists.recvPeers[m], mpiTag, recvRequests, comm);
     }
 
     for (int round = 0; round < numRounds; ++round)
@@ -276,7 +277,7 @@ void globalSweep(Exec exec, const SweepLists<Exec>& lists, std::span<Q> globQ, s
             for (TreeNodeIndex m = sendFirst; m < sendLast; ++m)
             {
                 mpiSendAsync(sendBuf.data() + lists.sendOffsets[m], lists.sendOffsets[m + 1] - lists.sendOffsets[m],
-                             lists.sendPeers[m], tag, sendRequests, comm);
+                             lists.sendPeers[m], mpiTag, sendRequests, comm);
             }
         }
 

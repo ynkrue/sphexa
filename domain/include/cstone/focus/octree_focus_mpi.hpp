@@ -336,14 +336,6 @@ public:
         }
     }
 
-    //! @brief Distribute global leaf quantities with local part filled in
-    template<class T>
-    void gatherGlobalLeaves(std::span<T> gLeafQLoc, std::span<T> gLeafQAll) const
-    {
-        mpiAllgathervGpuDirect(exec_, gLeafQLoc.data(), globNumNodes_[myRank_], gLeafQAll.data(), globNumNodes_.data(),
-                               globDispl_.data(), comm_);
-    }
-
     template<class Tm, class DevVec1 = std::vector<LocalIndex>, class DevVec2 = std::vector<LocalIndex>>
     void updateCenters(const RealType* x,
                        const RealType* y,
@@ -368,6 +360,14 @@ public:
                 upsweepCentersGpu(exec_, maxTreeLevel<KeyType>{}, levelRange.data(), childOffsets, centers);
             }
             else { upsweep(levelRange, childOffsets, centers, CombineSourceCenter<RealType>{}); }
+        };
+        auto upsweepCenterNodes = [this](auto nodes, auto childOffsets, auto centers)
+        {
+            if constexpr (execution::HaveGpu<Exec>{})
+            {
+                upsweepCenterNodesGpu(exec_, nodes.data(), TreeNodeIndex(nodes.size()), childOffsets, centers);
+            }
+            else { upsweepNodes(nodes, childOffsets, centers, CombineSourceCenter<RealType>{}); }
         };
 
         if constexpr (execution::HaveGpu<Exec>{})
@@ -402,7 +402,7 @@ public:
         //! upsweep with local data in place
         upsweepCenters(octree.levelRangeSpan(), octree.childOffsets, centersAcc_.data());
         globalExchange<SType>(gOctree, {centersAcc_.data(), centersAcc_.size()},
-                              {globalCentersAcc_.data(), globalCentersAcc_.size()}, scratch1, upsweepCenters);
+                              {globalCentersAcc_.data(), globalCentersAcc_.size()}, scratch1, upsweepCenterNodes);
         //! exchange information with peer close to focus
         peerExchange(std::span{centersAcc_.data(), centersAcc_.size()}, static_cast<int>(P2pTags::focusPeerCenters),
                      scratch1);
@@ -606,8 +606,8 @@ public:
      * @param[in]     gOctree          a global (replicated on all ranks) tree
      * @param[inout]  quantities       an array of length LET numTreeNodes with cell properties of the LET
      * @param[out]    globQOut         output for quantities of the global octree, can be nullptr if not needed
-     * @param[in]     upsweepFunction  callable object that will be used to compute internal cell properties of the
-     *                                 global tree based on global leaf quantities
+     * @param[in]     upsweepFunction  computes a list of internal global nodes from their children, called as
+     *                                 (nodes, childOffsets, quantities, upsweepArgs...)
      * @param[in]     upsweepArgs      additional arguments that might be required for a tree upsweep, such as expansion
      *                                 centers if Q is a multipole type.
      *
@@ -623,23 +623,24 @@ public:
                         UArgs&&... upsweepArgs) const
     {
         assert(gOctree.leaves != nullptr);
-        std::size_t numGlobalLeaves = gOctree.numLeafNodes;
-        std::size_t numLetIdx       = octreeAcc_.numLeafNodes;
-        auto s                      = scratch.size();
-        auto [gLeafQAll, gLeafQLoc, globQ, gmap, letIdx, letToGlob] =
-            util::packAllocBuffer(scratch, util::TypeList<Q, Q, Q, TreeNodeIndex, TreeNodeIndex, TreeNodeIndex>{},
-                                  {numGlobalLeaves, size_t(globNumNodes_[myRank_]), size_t(gOctree.numNodes),
-                                   size_t(globNumNodes_[myRank_]), numLetIdx, numLetIdx},
-                                  128);
+        assert(sweepListsValid_);
+        std::size_t numLocal  = globNumNodes_[myRank_];
+        std::size_t numLetIdx = octreeAcc_.numLeafNodes;
+        auto s                = scratch.size();
+        auto [gLeafQLoc, globQ, gmap, letIdx, letToGlob, sendBuf, recvBuf] =
+            util::packAllocBuffer(scratch, util::TypeList<Q, Q, TreeNodeIndex, TreeNodeIndex, TreeNodeIndex, Q, Q>{},
+                                  {numLocal, size_t(gOctree.numNodes), numLocal, numLetIdx, numLetIdx,
+                                   sweepLists_.sendIdx.size(), sweepLists_.recvIdx.size()}, 128);
         populateGlobal<Q>(gOctree.leafSpan(), quantities, gLeafQLoc, gmap);
 
-        //! exchange global leaves
-        gatherGlobalLeaves<Q>(gLeafQLoc, gLeafQAll);
-
         auto globQuse = globQOut.data() ? globQOut : globQ;
-        scatter(exec_, gOctree.leafToInternalSpan(), gLeafQAll.data(), globQuse.data());
-        //! upsweep with the global tree
-        upsweepFunction(gOctree.levelRangeSpan(), gOctree.childOffsets, globQuse.data(), upsweepArgs...);
+        auto ownLeaves = gOctree.leafToInternalSpan().subspan(globDispl_[myRank_], numLocal);
+        scatter(exec_, ownLeaves, gLeafQLoc.data(), globQuse.data());
+
+        //! relay the global nodes this rank needs and compute their parents round by round
+        auto upsweepNodes = [&](std::span<const TreeNodeIndex> nodes, Q* q)
+        { upsweepFunction(nodes, gOctree.childOffsets, q, upsweepArgs...); };
+        globalSweep(exec_, sweepLists_, globQuse, sendBuf, recvBuf, upsweepNodes, comm_);
 
         //! from the global tree, extract the part that the executing rank was missing
         extractGlobal<Q>(gOctree.prefixes, gOctree.d_levelRange, globQuse, quantities, letIdx.data(), letToGlob.data());
