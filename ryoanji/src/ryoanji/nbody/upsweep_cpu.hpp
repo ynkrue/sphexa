@@ -73,4 +73,18 @@ void upsweepMultipoles(std::span<const cstone::TreeNodeIndex> levelOffset, const
     }
 }
 
+//! @brief multipole upsweep for a list of internal nodes whose children are already set
+template<class T, class MType>
+void upsweepMultipoleNodes(std::span<const cstone::TreeNodeIndex> nodes, const cstone::TreeNodeIndex* childOffsets,
+                           const cstone::SourceCenterType<T>* centers, MType* multipoles)
+{
+#pragma omp parallel for schedule(static)
+    for (std::size_t i = 0; i < nodes.size(); ++i)
+    {
+        cstone::TreeNodeIndex node       = nodes[i];
+        cstone::TreeNodeIndex firstChild = childOffsets[node];
+        M2M(firstChild, firstChild + cstone::eightSiblings, centers[node], centers, multipoles, multipoles[node]);
+    }
+}
+
 } // namespace ryoanji

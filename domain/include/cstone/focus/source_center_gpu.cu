@@ -209,6 +209,37 @@ upsweepCentersGpu(execution::Gpu, int, const TreeNodeIndex*, const TreeNodeIndex
 template void
 upsweepCentersGpu(execution::Gpu, int, const TreeNodeIndex*, const TreeNodeIndex*, SourceCenterType<double>*);
 
+template<class T>
+__global__ void upsweepCenterNodesKernel(const TreeNodeIndex* nodes,
+                                         TreeNodeIndex numNodes,
+                                         const TreeNodeIndex* childOffsets,
+                                         SourceCenterType<T>* centers)
+{
+    TreeNodeIndex i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= numNodes) return;
+
+    TreeNodeIndex node = nodes[i];
+    centers[node]      = CombineSourceCenter<T>{}(node, childOffsets[node], centers);
+}
+
+template<class T>
+void upsweepCenterNodesGpu(execution::Gpu exec,
+                           const TreeNodeIndex* nodes,
+                           TreeNodeIndex numNodes,
+                           const TreeNodeIndex* childOffsets,
+                           SourceCenterType<T>* centers)
+{
+    constexpr int numThreads = 256;
+    if (numNodes == 0) { return; }
+    upsweepCenterNodesKernel<<<iceil(numNodes, numThreads), numThreads, 0, exec>>>(nodes, numNodes, childOffsets,
+                                                                                    centers);
+}
+
+template void
+upsweepCenterNodesGpu(execution::Gpu, const TreeNodeIndex*, TreeNodeIndex, const TreeNodeIndex*, SourceCenterType<float>*);
+template void
+upsweepCenterNodesGpu(execution::Gpu, const TreeNodeIndex*, TreeNodeIndex, const TreeNodeIndex*, SourceCenterType<double>*);
+
 template<class KeyType, class T>
 __global__ void computeGeoCentersKernel(const KeyType* prefixes,
                                         TreeNodeIndex numNodes,

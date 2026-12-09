@@ -127,9 +127,62 @@ void upsweepMultipoles(TreeNodeIndex firstCell, TreeNodeIndex lastCell, const Tr
     }
 }
 
+/*! @brief Upsweep of a node list instead of a contiguous node range. */
+template<class T, class MType>
+__global__ void upsweepMultipoleNodesKernel(const TreeNodeIndex* nodes, TreeNodeIndex numNodes,
+                                            const TreeNodeIndex* childOffsets, const Vec4<T>* centers,
+                                            MType* multipoles)
+{
+    TreeNodeIndex tid     = blockIdx.x * blockDim.x + threadIdx.x;
+    const int     nodeIdx = tid / 8;
+
+    TreeNodeIndex node = 0, firstChild = 0;
+    if (nodeIdx < numNodes)
+    {
+        node       = nodes[nodeIdx];
+        firstChild = childOffsets[node];
+    }
+
+    MType Mout;
+    Mout = 0;
+
+    if (firstChild)
+    {
+        int child = firstChild + threadIdx.x % 8;
+
+        auto Mi = multipoles[child];
+        auto dX = makeVec3(centers[node] - centers[child]);
+        addQuadrupole(Mout, dX, Mi);
+    }
+
+#pragma unroll
+    for (int offset = 1; offset < 8; offset *= 2)
+    {
+        constexpr int mpNumElements = Mout.size();
+#pragma unroll
+        for (int mi = 0; mi < mpNumElements; ++mi)
+            Mout[mi] += cstone::shflDownSync(Mout[mi], offset);
+    }
+
+    if (firstChild && threadIdx.x % 8 == 0) { multipoles[node] = Mout; }
+}
+
+template<class T, class MType>
+void upsweepMultipoleNodes(cstone::execution::Gpu exec, const TreeNodeIndex* nodes, TreeNodeIndex numNodes,
+                           const TreeNodeIndex* childOffsets, const Vec4<T>* centers, MType* multipoles)
+{
+    constexpr int numThreads = UpsweepConfig::numThreads;
+    if (numNodes == 0) { return; }
+    upsweepMultipoleNodesKernel<<<cstone::iceil(8 * numNodes, numThreads), numThreads, 0, exec>>>(
+        nodes, numNodes, childOffsets, centers, multipoles);
+}
+
 #define UPSWEEP_MULTIPOLES(T, MType)                                                                                   \
     template void upsweepMultipoles(TreeNodeIndex firstCell, TreeNodeIndex lastCell,                                   \
-                                    const TreeNodeIndex* childOffsets, const Vec4<T>* centers, MType* multipoles)
+                                    const TreeNodeIndex* childOffsets, const Vec4<T>* centers, MType* multipoles);    \
+    template void upsweepMultipoleNodes(cstone::execution::Gpu exec, const TreeNodeIndex* nodes,                       \
+                                        TreeNodeIndex numNodes, const TreeNodeIndex* childOffsets,                     \
+                                        const Vec4<T>* centers, MType* multipoles)
 
 #define INSTANTIATE_MULTIPOLE(MType)                                                                                   \
     COMPUTE_LEAF_MULTIPOLES(double, double, double, MType<double>);                                                    \
