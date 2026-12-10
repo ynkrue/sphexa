@@ -240,11 +240,16 @@ template<class Exec, class Q, class UpsweepNodes>
 void globalSweep(Exec exec, const SweepLists<Exec>& lists, std::span<Q> globQ, std::span<Q> sendBuf,
                  std::span<Q> recvBuf, UpsweepNodes&& upsweepNodes, MPI_Comm comm)
 {
-    static_assert(!execution::HaveGpu<Exec>{} || useGpuDirect,
-                  "The global sweep needs GPU-aware MPI, a host staging fallback is not implemented yet");
     assert(sendBuf.size() >= lists.sendIdx.size());
     assert(recvBuf.size() >= lists.recvIdx.size());
     constexpr int mpiTag = static_cast<int>(P2pTags::globalExchange);
+
+    // without GPU-aware MPI the messages go through host buffers
+    constexpr bool stage = execution::HaveGpu<Exec>{} && !useGpuDirect;
+    std::vector<Q, util::DefaultInitAdaptor<Q>> sendHost(stage ? sendBuf.size() : 0);
+    std::vector<Q, util::DefaultInitAdaptor<Q>> recvHost(stage ? recvBuf.size() : 0);
+    Q* sendMpi = stage ? sendHost.data() : sendBuf.data();
+    Q* recvMpi = stage ? recvHost.data() : recvBuf.data();
 
     std::span<const TreeNodeIndex> sendIdx(rawPtr(lists.sendIdx), lists.sendIdx.size());
     std::span<const TreeNodeIndex> recvIdx(rawPtr(lists.recvIdx), lists.recvIdx.size());
@@ -255,7 +260,7 @@ void globalSweep(Exec exec, const SweepLists<Exec>& lists, std::span<Q> globQ, s
     std::vector<MPI_Request> recvRequests, sendRequests;
     for (std::size_t m = 0; m < lists.recvPeers.size(); ++m)
     {
-        mpiRecvAsync(recvBuf.data() + lists.recvOffsets[m], lists.recvOffsets[m + 1] - lists.recvOffsets[m],
+        mpiRecvAsync(recvMpi + lists.recvOffsets[m], lists.recvOffsets[m + 1] - lists.recvOffsets[m],
                      lists.recvPeers[m], mpiTag, recvRequests, comm);
     }
 
@@ -268,10 +273,11 @@ void globalSweep(Exec exec, const SweepLists<Exec>& lists, std::span<Q> globQ, s
             TreeNodeIndex first = lists.sendOffsets[sendFirst];
             TreeNodeIndex count = lists.sendOffsets[sendLast] - first;
             gather(exec, sendIdx.subspan(first, count), globQ.data(), sendBuf.data() + first);
+            if constexpr (stage) { memcpyD2HAsync(exec, sendBuf.data() + first, count, sendMpi + first); }
             if constexpr (execution::HaveGpu<Exec>{}) { syncGpu(exec); }
             for (TreeNodeIndex m = sendFirst; m < sendLast; ++m)
             {
-                mpiSendAsync(sendBuf.data() + lists.sendOffsets[m], lists.sendOffsets[m + 1] - lists.sendOffsets[m],
+                mpiSendAsync(sendMpi + lists.sendOffsets[m], lists.sendOffsets[m + 1] - lists.sendOffsets[m],
                              lists.sendPeers[m], mpiTag, sendRequests, comm);
             }
         }
@@ -282,6 +288,7 @@ void globalSweep(Exec exec, const SweepLists<Exec>& lists, std::span<Q> globQ, s
             TreeNodeIndex first = lists.recvOffsets[recvFirst];
             TreeNodeIndex count = lists.recvOffsets[recvLast] - first;
             MPI_Waitall(recvLast - recvFirst, recvRequests.data() + recvFirst, MPI_STATUSES_IGNORE);
+            if constexpr (stage) { memcpyH2DAsync(exec, recvMpi + first, count, recvBuf.data() + first); }
             scatter(exec, recvIdx.subspan(first, count), recvBuf.data() + first, globQ.data());
         }
 
