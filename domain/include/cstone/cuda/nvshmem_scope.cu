@@ -1,0 +1,77 @@
+/*
+ * Cornerstone octree
+ *
+ * Copyright (c) 2024 CSCS, ETH Zurich
+ *
+ * Please, refer to the LICENSE file in the root directory.
+ * SPDX-License-Identifier: MIT License
+ */
+
+/*! @file
+ * @brief NVSHMEM initialization on the ranks of one node
+ */
+
+#include <cstdio>
+#include <stdexcept>
+
+#include <nvshmem.h>
+#include <nvshmemx.h>
+
+#include "cstone/cuda/errorcheck.cuh"
+#include "nvshmem_scope.hpp"
+
+namespace cstone
+{
+
+NvshmemScope::NvshmemScope(MPI_Comm comm)
+{
+    int rank;
+    MPI_Comm_rank(comm, &rank);
+    // key = rank, so the PE order follows the rank order
+    MPI_Comm_split_type(comm, MPI_COMM_TYPE_SHARED, rank, MPI_INFO_NULL, &nodeComm_);
+
+    // NVSHMEM needs the device of each rank set before init
+    int nodeRank, numDevices;
+    MPI_Comm_rank(nodeComm_, &nodeRank);
+    checkGpuErrors(cudaGetDeviceCount(&numDevices));
+    checkGpuErrors(cudaSetDevice(nodeRank % numDevices));
+
+    nvshmemx_init_attr_t attr = NVSHMEMX_INIT_ATTR_INITIALIZER;
+    nvshmemx_set_attr_mpi_comm_args(&nodeComm_, &attr);
+    nvshmemx_init_attr(NVSHMEMX_INIT_WITH_MPI_COMM, &attr);
+
+    if (nvshmemx_init_status() < NVSHMEM_STATUS_IS_INITIALIZED)
+    {
+        throw std::runtime_error("NVSHMEM initialization failed");
+    }
+}
+
+NvshmemScope::~NvshmemScope()
+{
+    nvshmem_finalize();
+    MPI_Comm_free(&nodeComm_);
+}
+
+int nvshmemRegionSize(MPI_Comm comm)
+{
+    int rank;
+    MPI_Comm_rank(comm, &rank);
+
+    bool initialized = nvshmemx_init_status() >= NVSHMEM_STATUS_IS_INITIALIZED;
+    int  numPes      = initialized ? nvshmem_n_pes() : 1;
+    int  consecutive = initialized && (rank - nvshmem_my_pe()) % numPes == 0;
+
+    // min of consecutive, min of numPes, min of -numPes (negated max)
+    int local[3] = {consecutive, numPes, -numPes};
+    int global[3];
+    MPI_Allreduce(local, global, 3, MPI_INT, MPI_MIN, comm);
+
+    bool uniform = global[0] == 1 && global[1] == -global[2];
+    if (!uniform && rank == 0)
+    {
+        fprintf(stderr, "NVSHMEM regions not uniform or not consecutive in rank, falling back to region size 1\n");
+    }
+    return uniform ? numPes : 1;
+}
+
+} // namespace cstone

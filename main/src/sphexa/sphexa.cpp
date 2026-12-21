@@ -40,6 +40,9 @@
 #include <string>
 
 #include "cstone/domain/domain.hpp"
+#ifdef CSTONE_HAVE_NVSHMEM
+#include "cstone/cuda/nvshmem_scope.hpp"
+#endif
 
 #include "init/factory.hpp"
 #include "io/arg_parser.hpp"
@@ -79,6 +82,10 @@ int  getNumLocalRanks(int);
 int main(int argc, char** argv)
 {
     MPIScope mpi;
+#ifdef CSTONE_HAVE_NVSHMEM
+    // destroyed before MPI_Finalize
+    cstone::NvshmemScope nvshmem(MPI_COMM_WORLD);
+#endif
     auto [rank, numRanks] = mpi.info();
 
     const ArgParser parser(argc, (const char**)argv);

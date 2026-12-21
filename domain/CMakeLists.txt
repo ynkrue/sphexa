@@ -29,6 +29,7 @@ endif()
 option(CSTONE_WITH_CUDA "Enable building for NVIDIA GPUs" ON)
 option(CSTONE_WITH_HIP "Enable building for AMD GPUs" ON)
 option(CSTONE_WITH_GPU_AWARE_MPI "Enable CUDA-aware MPI communication" OFF)
+option(CSTONE_WITH_NVSHMEM "Enable NVSHMEM for the global sweep inside a node" OFF)
 option(CSTONE_BUILD_PYTHON_BINDINGS "Build Python bindings for selected cstone utilities" OFF)
 
 if(GPU_DIRECT)
@@ -51,6 +52,13 @@ if(CSTONE_WITH_CUDA)
         message(STATUS "No CUDA support")
         set(CSTONE_WITH_CUDA OFF)
     endif()
+endif()
+
+if(CSTONE_WITH_NVSHMEM)
+    if(NOT CSTONE_WITH_CUDA)
+        message(FATAL_ERROR "CSTONE_WITH_NVSHMEM requires CSTONE_WITH_CUDA")
+    endif()
+    find_package(NVSHMEM REQUIRED CONFIG)
 endif()
 
 # interface target with just the THRUST and CUB includes, as linking those targets adds
