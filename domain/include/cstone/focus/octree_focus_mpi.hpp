@@ -638,7 +638,7 @@ public:
         //! relay the global nodes this rank needs and compute their parents round by round
         auto upsweepNodeList = [&](std::span<const TreeNodeIndex> nodes, Q* q)
         { upsweepFunction(nodes, gOctree.childOffsets, q, upsweepArgs...); };
-        globalSweep(exec_, sweepLists_, globQuse, sendBuf, recvBuf, upsweepNodeList, comm_);
+        globalSweep(exec_, sweepLists_, globQuse, sendBuf, recvBuf, upsweepNodeList, nullptr, comm_);
 
         //! from the global tree, extract the part that the executing rank was missing
         extractGlobal<Q>(gOctree.prefixes, gOctree.d_levelRange, globQuse, quantities, letIdx.data(), letToGlob.data());
