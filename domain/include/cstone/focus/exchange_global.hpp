@@ -133,7 +133,7 @@ inline void exchangeLists(const std::vector<int>& peers, const std::vector<std::
  *
  * Builds the lists backwards from targets, grouping ranks into rounds of up to 8 groups, or of up to
  * 8 * regionSize regions when aggregating per region, so each rank has up to about 8 partners per round.
- * A node must either be requested from a owner or computed locally. Requests received during setup 
+ * A node must either be requested from an owner or computed locally. Requests received during setup
  * become sends during the sweep. Optionally, requests can be aggregated per region (e.g. over
  * faster network layers). Ranks first combine and deduplicate requests within each region. They
  * then exchange the requested nodes between distinct regions, with each exchange serving all ranks
@@ -141,7 +141,8 @@ inline void exchangeLists(const std::vector<int>& peers, const std::vector<std::
  */
 template<class Exec, class KeyType>
 void createSweepLists(Exec, OctreeView<const KeyType> tree, const SfcAssignment<KeyType>& assignment,
-                      std::span<const TreeNodeIndex> targets, SweepLists<Exec>& lists, MPI_Comm comm, int regionSize = 1)
+                      std::span<const TreeNodeIndex> targets, SweepLists<Exec>& lists, MPI_Comm comm,
+                      int regionSize = 1)
 {
     int rank, numRanks;
     MPI_Comm_rank(comm, &rank);
@@ -196,9 +197,9 @@ void createSweepLists(Exec, OctreeView<const KeyType> tree, const SfcAssignment<
             return int(std::upper_bound(subgroupKeys.begin(), subgroupKeys.end(), keyStart) - subgroupKeys.begin()) - 1;
         };
         auto& round = rounds.emplace_back();
-        // Rounds that stay in one region, including the intra-region phase of an aggregated round.
+        // All rounds with messages inside one region, the exchange between regions gets its own round below.
         round.regionFlag = regionSize > 1 && groupSize > 1;
-        
+
         std::vector<std::vector<TreeNodeIndex>> requests(numGroups), toLocalRank(aggregated ? regionSize : 0);
         // Merge the two index sorted (level, sfc) streams of nodes and children.
         nextNeeded.clear();
@@ -371,10 +372,7 @@ void globalSweep(Exec exec, const SweepLists<Exec>& lists, std::span<Q> globQ, s
 
     for (int round = 0; round < numRounds; ++round)
     {
-        TreeNodeIndex computeFirst = lists.computeRoundOffsets[round];
-        TreeNodeIndex computeCount = lists.computeRoundOffsets[round + 1] - computeFirst;
-        auto          roundCompute = computeIdx.subspan(computeFirst, computeCount);
-        bool          regionRound  = useRegions && lists.regionFlags[round];
+        bool regionRound = useRegions && lists.regionFlags[round];
         if constexpr (useRegions)
         {
             if (regionRound)
@@ -410,7 +408,9 @@ void globalSweep(Exec exec, const SweepLists<Exec>& lists, std::span<Q> globQ, s
             scatter(exec, recvIdx.subspan(first, count), recvBuf.data() + first, globQ.data());
         }
 
-        upsweepNodes(roundCompute, globQ.data());
+        TreeNodeIndex first = lists.computeRoundOffsets[round];
+        TreeNodeIndex count = lists.computeRoundOffsets[round + 1] - first;
+        upsweepNodes(computeIdx.subspan(first, count), globQ.data());
     }
 
     // Finish device access before the next sweep reuses the buffers.

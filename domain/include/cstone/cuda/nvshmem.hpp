@@ -15,6 +15,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 #include <mpi.h>
 
 #include "cstone/cuda/annotation.hpp"
@@ -89,6 +90,8 @@ struct LLBuffer
     uint64_t*   data = nullptr;
     std::size_t size = 0;
     uint32_t    flag = 0;
+    //! @brief address of the buffer of each rank of the node, set when the buffer grows
+    std::vector<uint64_t*> peers;
 };
 
 /*! @brief takes a new flag for the next exchange and grows the buffer if it is too small

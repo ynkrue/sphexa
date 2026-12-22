@@ -39,10 +39,8 @@
 #include <stdexcept>
 #include <string>
 
-#include "cstone/domain/domain.hpp"
-#ifdef CSTONE_HAVE_NVSHMEM
 #include "cstone/cuda/nvshmem.hpp"
-#endif
+#include "cstone/domain/domain.hpp"
 
 #include "init/factory.hpp"
 #include "io/arg_parser.hpp"

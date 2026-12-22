@@ -12,6 +12,7 @@
  */
 
 #include <cstdio>
+#include <cstdlib>
 #include <stdexcept>
 
 #include <nvshmem.h>
@@ -35,6 +36,10 @@ NvshmemScope::NvshmemScope(MPI_Comm comm)
     MPI_Comm_rank(nodeComm_, &nodeRank);
     checkGpuErrors(cudaGetDeviceCount(&numDevices));
     checkGpuErrors(cudaSetDevice(nodeRank % numDevices));
+
+    // The proxy thread of NVSHMEM polls and takes a core from the OpenMP threads.
+    setenv("NVSHMEM_REMOTE_TRANSPORT", "none", 1);
+    setenv("NVSHMEM_DISABLE_LOCAL_ONLY_PROXY", "true", 1);
 
     nvshmemx_init_attr_t attr = NVSHMEMX_INIT_ATTR_INITIALIZER;
     nvshmemx_set_attr_mpi_comm_args(&nodeComm_, &attr);
@@ -83,6 +88,14 @@ void prepareLL(LLBuffer& buffer, std::size_t size)
     buffer.size = size + size / 4;
     buffer.data = static_cast<uint64_t*>(nvshmem_calloc(buffer.size, sizeof(uint64_t)));
     if (!buffer.data) { throw std::runtime_error("NVSHMEM heap is too small, set NVSHMEM_SYMMETRIC_SIZE"); }
+    buffer.peers.resize(nvshmem_n_pes());
+    for (int pe = 0; pe < int(buffer.peers.size()); ++pe)
+    {
+        buffer.peers[pe] = static_cast<uint64_t*>(nvshmem_ptr(buffer.data, pe));
+    }
+    // a peer must not store into the buffer before it is zeroed
+    checkGpuErrors(cudaDeviceSynchronize());
+    nvshmem_barrier_all();
 }
 
 } // namespace cstone

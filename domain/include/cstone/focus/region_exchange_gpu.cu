@@ -15,7 +15,6 @@
 
 #include <algorithm>
 #include <stdexcept>
-#include <nvshmem_host.h>
 
 #include "cstone/cuda/errorcheck.cuh"
 #include "cstone/cuda/gpu_config.cuh"
@@ -86,15 +85,15 @@ void regionExchangeGpu(execution::Gpu exec, const SweepLists<execution::Gpu>& li
     for (int peer = 0; peer < stores.numPeers; ++peer)
     {
         TreeNodeIndex m         = sendFirst + peer;
-        int           pe        = lists.sendPeers[m] % nvshmem_n_pes(); // the ranks of a node are consecutive
+        int           pe        = lists.sendPeers[m] % int(buffer.peers.size()); // ranks of a node are consecutive
         stores.nodes[peer]      = rawPtr(lists.sendIdx) + lists.sendOffsets[m];
         stores.numNodes[peer]   = lists.sendOffsets[m + 1] - lists.sendOffsets[m];
-        stores.peerBuffer[peer] = static_cast<uint64_t*>(nvshmem_ptr(buffer.data, pe));
+        stores.peerBuffer[peer] = buffer.peers[pe];
         maxNodes                = std::max(maxNodes, stores.numNodes[peer]);
     }
     if (maxNodes == 0) { return; }
 
-    // a cooperative launch that it never holds back the stores for the peers
+    // a cooperative launch keeps all blocks resident, so waiting blocks never hold back the stores for the peers
     unsigned numBlocks = std::min<std::size_t>(iceil(std::size_t(maxNodes) * partsPerNode, numThreads), maxBlocks);
     cudaLaunchAttribute cooperative;
     cooperative.id              = cudaLaunchAttributeCooperative;
