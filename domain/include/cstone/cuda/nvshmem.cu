@@ -18,7 +18,7 @@
 #include <nvshmemx.h>
 
 #include "cstone/cuda/errorcheck.cuh"
-#include "nvshmem_scope.hpp"
+#include "nvshmem.hpp"
 
 namespace cstone
 {

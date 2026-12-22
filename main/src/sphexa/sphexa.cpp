@@ -41,7 +41,7 @@
 
 #include "cstone/domain/domain.hpp"
 #ifdef CSTONE_HAVE_NVSHMEM
-#include "cstone/cuda/nvshmem_scope.hpp"
+#include "cstone/cuda/nvshmem.hpp"
 #endif
 
 #include "init/factory.hpp"
