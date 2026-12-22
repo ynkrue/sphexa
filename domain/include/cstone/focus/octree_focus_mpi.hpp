@@ -82,6 +82,7 @@ public:
             downloadOctree();
 
             reallocate(geoCentersAcc_, 1, 1.0);
+            if constexpr (useNvshmem) { regionSize_ = nvshmemRegionSize(comm_); }
         }
         else { updateInternalTree<KeyType>(leaves_, octreeAcc_.data()); }
     }
@@ -638,7 +639,7 @@ public:
         //! relay the global nodes this rank needs and compute their parents round by round
         auto upsweepNodeList = [&](std::span<const TreeNodeIndex> nodes, Q* q)
         { upsweepFunction(nodes, gOctree.childOffsets, q, upsweepArgs...); };
-        globalSweep(exec_, sweepLists_, globQuse, sendBuf, recvBuf, upsweepNodeList, nullptr, comm_);
+        globalSweep(exec_, sweepLists_, globQuse, sendBuf, recvBuf, upsweepNodeList, regionBuffer_, comm_);
 
         //! from the global tree, extract the part that the executing rank was missing
         extractGlobal<Q>(gOctree.prefixes, gOctree.d_levelRange, globQuse, quantities, letIdx.data(), letToGlob.data());
@@ -709,7 +710,7 @@ private:
             targets[i]         = locateNode(leaves_[leaf], leaves_[leaf + 1], gOctreeHost.prefixes,
                                             gOctreeHost.levelRange);
         }
-        createSweepLists(exec_, gOctreeHost, globAssignment_, targets, sweepLists_, comm_);
+        createSweepLists(exec_, gOctreeHost, globAssignment_, targets, sweepLists_, comm_, regionSize_);
         sweepListsValid_ = true;
     }
 
@@ -811,6 +812,9 @@ private:
     //! @brief send, recv and compute lists of the global exchange, built on first use after updateTree
     mutable SweepLists<Exec> sweepLists_;
     mutable bool sweepListsValid_{false};
+    //! @brief number of consecutive ranks per node that exchange with NVSHMEM, 1 if all rounds use MPI
+    int regionSize_{1};
+    mutable LLBuffer regionBuffer_;
 
     //! @brief the status of the macs_ and counts_ rebalance criteria
     int rebalanceStatus_{valid};

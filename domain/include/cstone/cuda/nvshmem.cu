@@ -74,4 +74,15 @@ int nvshmemRegionSize(MPI_Comm comm)
     return uniform ? numPes : 1;
 }
 
+void prepareLL(LLBuffer& buffer, std::size_t size)
+{
+    ++buffer.flag;
+    if (size <= buffer.size) { return; }
+
+    if (buffer.data) { nvshmem_free(buffer.data); }
+    buffer.size = size + size / 4;
+    buffer.data = static_cast<uint64_t*>(nvshmem_calloc(buffer.size, sizeof(uint64_t)));
+    if (!buffer.data) { throw std::runtime_error("NVSHMEM heap is too small, set NVSHMEM_SYMMETRIC_SIZE"); }
+}
+
 } // namespace cstone

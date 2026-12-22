@@ -25,6 +25,7 @@
 
 #include "cstone/cuda/cuda_utils.hpp"
 #include "cstone/domain/domaindecomp.hpp"
+#include "cstone/focus/region_exchange_gpu.h"
 #include "cstone/primitives/mpi_cuda.cuh"
 #include "cstone/primitives/mpi_wrappers.hpp"
 #include "cstone/primitives/primitives_acc.hpp"
@@ -314,16 +315,16 @@ void createSweepLists(Exec, OctreeView<const KeyType> tree, const SfcAssignment<
  *
  * @param[inout] globQ           values of all global nodes, own leaves already set
  * @param[in]    upsweepNodes    computes nodes from their children
- * @param[in]    regionExchange  replaces a flagged round, exchanges and computes, called as
- *                               (exec, lists, round, globQ, roundCompute), may be nullptr
+ * @param[inout] regionBuffer    used by flagged rounds, which need NVSHMEM
  *
  * Each round sends its messages, receives its messages and computes its nodes.
  * The local rounds only compute. Flagged rounds don't do any MPI communication,
- * the region exchange delivers their nodes.
+ * the region exchange delivers their nodes. The ranks of a node must not start
+ * a sweep while another one is still in the previous sweep.
  */
-template<class Exec, class Q, class UpsweepNodes, class RegionExchange>
+template<class Exec, class Q, class UpsweepNodes>
 void globalSweep(Exec exec, const SweepLists<Exec>& lists, std::span<Q> globQ, std::span<Q> sendBuf,
-                 std::span<Q> recvBuf, UpsweepNodes&& upsweepNodes, RegionExchange&& regionExchange, MPI_Comm comm)
+                 std::span<Q> recvBuf, UpsweepNodes&& upsweepNodes, LLBuffer& regionBuffer, MPI_Comm comm)
 {
     assert(sendBuf.size() >= lists.sendIdx.size());
     assert(recvBuf.size() >= lists.recvIdx.size());
@@ -341,7 +342,14 @@ void globalSweep(Exec exec, const SweepLists<Exec>& lists, std::span<Q> globQ, s
     std::span<const TreeNodeIndex> computeIdx(rawPtr(lists.computeIdx), lists.computeIdx.size());
     int                            numRounds = int(lists.computeRoundOffsets.size()) - 1;
 
-    constexpr bool haveRegionExchange = !std::is_same_v<std::decay_t<RegionExchange>, std::nullptr_t>;
+    constexpr bool useRegions   = execution::HaveGpu<Exec>{} && useNvshmem;
+    constexpr int  partsPerNode = sizeof(Q) / sizeof(uint32_t);
+    if constexpr (useRegions)
+    {
+        static_assert(sizeof(Q) % sizeof(uint32_t) == 0);
+        bool haveRegions = std::count(lists.regionFlags.begin(), lists.regionFlags.end(), 1);
+        if (haveRegions) { prepareLL(regionBuffer, globQ.size() * partsPerNode); }
+    }
 
     // post all receives first
     std::vector<MPI_Request> recvRequests, sendRequests;
@@ -349,7 +357,7 @@ void globalSweep(Exec exec, const SweepLists<Exec>& lists, std::span<Q> globQ, s
     {
         for (TreeNodeIndex m = lists.recvRoundOffsets[round]; m < lists.recvRoundOffsets[round + 1]; ++m)
         {
-            if (haveRegionExchange && lists.regionFlags[round])
+            if (useRegions && lists.regionFlags[round])
             {
                 recvRequests.push_back(MPI_REQUEST_NULL); // null request to keep message mapping
             }
@@ -366,18 +374,19 @@ void globalSweep(Exec exec, const SweepLists<Exec>& lists, std::span<Q> globQ, s
         TreeNodeIndex computeFirst = lists.computeRoundOffsets[round];
         TreeNodeIndex computeCount = lists.computeRoundOffsets[round + 1] - computeFirst;
         auto          roundCompute = computeIdx.subspan(computeFirst, computeCount);
-        if constexpr (haveRegionExchange)
+        bool          regionRound  = useRegions && lists.regionFlags[round];
+        if constexpr (useRegions)
         {
-            if (lists.regionFlags[round])
+            if (regionRound)
             {
-                regionExchange(exec, lists, round, globQ, roundCompute);
-                continue;
+                regionExchangeGpu(exec, lists, round, reinterpret_cast<uint32_t*>(globQ.data()), partsPerNode,
+                                  regionBuffer);
             }
         }
 
         // the messages of a round are contiguous
         TreeNodeIndex sendFirst = lists.sendRoundOffsets[round], sendLast = lists.sendRoundOffsets[round + 1];
-        if (sendFirst != sendLast)
+        if (!regionRound && sendFirst != sendLast)
         {
             TreeNodeIndex first = lists.sendOffsets[sendFirst];
             TreeNodeIndex count = lists.sendOffsets[sendLast] - first;
@@ -392,7 +401,7 @@ void globalSweep(Exec exec, const SweepLists<Exec>& lists, std::span<Q> globQ, s
         }
 
         TreeNodeIndex recvFirst = lists.recvRoundOffsets[round], recvLast = lists.recvRoundOffsets[round + 1];
-        if (recvFirst != recvLast)
+        if (!regionRound && recvFirst != recvLast)
         {
             TreeNodeIndex first = lists.recvOffsets[recvFirst];
             TreeNodeIndex count = lists.recvOffsets[recvLast] - first;

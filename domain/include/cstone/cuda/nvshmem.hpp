@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <mpi.h>
 
@@ -20,6 +21,12 @@
 
 namespace cstone
 {
+
+#ifdef CSTONE_HAVE_NVSHMEM
+constexpr inline bool useNvshmem = true;
+#else
+constexpr inline bool useNvshmem = false;
+#endif
 
 /*! @brief initializes NVSHMEM on the node communicator of @p comm and finalizes it on destruction
  *
@@ -72,5 +79,22 @@ HOST_DEVICE_FUN inline uint32_t waitLL(const uint64_t* src, uint32_t flag)
     } while (uint32_t(packed >> 32) != flag);
     return uint32_t(packed);
 }
+
+/*! @brief buffer for storeLL and waitLL that the GPUs of a node can write to
+ *
+ * Not freed on destruction, NVSHMEM releases its memory when it is finalized.
+ */
+struct LLBuffer
+{
+    uint64_t*   data = nullptr;
+    std::size_t size = 0;
+    uint32_t    flag = 0;
+};
+
+/*! @brief takes a new flag for the next exchange and grows the buffer if it is too small
+ *
+ * Collective over the ranks of a node, which must all pass the same size.
+ */
+extern void prepareLL(LLBuffer& buffer, std::size_t size);
 
 } // namespace cstone
